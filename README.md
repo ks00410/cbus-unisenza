@@ -33,7 +33,8 @@ Radiators are **auto-discovered** from the gateway on every poll — there is no
 | [`aes.lua`](aes.lua) | Lua library | Pure-Lua AES-256-CBC + MD5. Uses `bit` library on LogicMachine for speed. |
 | [`unisenza.lua`](unisenza.lua) | Lua library | Gateway API: `read_all()`, `set_temperature()`, `set_hold()`, `Resident_Poll()` |
 | [`script_resident_poll.lua`](script_resident_poll.lua) | Resident script | Thin caller — set Sleep = 30 s, paste as body. One `Resident_Poll(config)` call. |
-| [`unisenza_set.lua`](unisenza_set.lua) | Event script | Fires when a `_Setpoint` or `_HoldType` param changes; pushes new value to gateway |
+| [`unisenza_set.lua`](unisenza_set.lua) | Event script | "Unisenza Set", keyword `unisenza_set`. One script for all radiators; pushes a changed `_Setpoint` or `_HoldType` to the gateway (echo guard, pending hold) |
+| [`tests/test_event_set.lua`](tests/test_event_set.lua) | Test | Offline test (`luajit tests/test_event_set.lua`) |
 
 ---
 
@@ -100,25 +101,26 @@ Create these on network `0` (or whichever network you set in `CBUS_NETWORK`):
 
 > The 5500AC supports native Float user parameters. Temperatures are stored as raw °C values (e.g. 21.5) — no ×10 encoding required.
 
-### 6. Create event scripts (one per radiator)
+### 6. Create the event script (one for all radiators)
 
-For each radiator (e.g. "Romy"):
 - **Scripting → Event scripts → Add new**
-- Name: `Unisenza Set Romy`
-- Trigger: **User Parameter changed** → `Romy_Setpoint`
-- Set `local RADIATOR_NAME = "Romy"` at the top
-- Paste `unisenza_set.lua` as the body
+- Name: `Unisenza Set`
+- Keyword: `unisenza_set`
+- Paste `unisenza_set.lua` as the body (edit the `radiators` table if a radiator is added)
 - Enable the script
+- **Objects → tag** each `NAME_Setpoint` and `NAME_HoldType` object (8 objects: tags 7001, 7002, 7011, 7012, 7021, 7022, 7031, 7032) with the keyword `unisenza_set`
+
+The resident script writes those two parameters every 30 s. The library ignores the echo (a value equal to the last polled one), and keeps a value you set for 90 s while the gateway catches up, so a change from the dashboard does not snap back.
 
 ---
 
 ## Controlling a radiator
 
-From a rule, touch panel, or another script:
+From a rule, touch panel (the Climate page spinner and mode chips), or another script:
 
 ```lua
--- Set Romy to 21.5 °C (switches to permanent hold automatically)
-SetUserParam(0, "Romy_Setpoint", 215)
+-- Set Romy to 21.5 °C (switches to permanent hold automatically; rounded to 0.5, clamped to the radiator's range)
+SetUserParam(0, "Romy_Setpoint", 21.5)
 
 -- Change mode without touching the setpoint
 SetUserParam(0, "Romy_HoldType", 0)   -- follow schedule

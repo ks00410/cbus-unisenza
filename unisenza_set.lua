@@ -1,135 +1,38 @@
 --[[
-  unisenza_set.lua — C-Bus / LogicMachine Event Script
-  =====================================================
-  Triggered whenever any radiator's _Setpoint or _HoldType user parameter
-  is changed (e.g. by a touch panel, rule, or another script).  Reads the
-  changed value, finds the matching device on the gateway, and pushes the
-  update.
+  unisenza_set.lua — C-Bus / LogicMachine Event Script  "Unisenza Set"
+  =====================================================================
+  @version 2.0.0 (2026-12-29)
 
-  Install on the 5500AC (LogicMachine)
-  -------------------------------------
-  1. Make sure aes.lua and unisenza.lua are uploaded as Lua libraries.
-  2. Create one Event Script per radiator, named e.g. "Unisenza Set Romy".
-  3. Paste this file as the body.
-  4. Set RADIATOR_NAME at the top to the device's exact name (as shown in
-     the Unisenza app and discovered by unisenza_poll.lua).
-  5. Set the trigger to: User Parameter changed → NAME_Setpoint
-     (or NAME_HoldType if you also want mode buttons to trigger this script).
+  ONE script for all radiators. Event script, keyword  unisenza_set .
+  Tag every  NAME_Setpoint  and  NAME_HoldType  User Parameter object with that keyword (Finn, Garage, Mstr Bed, Romy: 8 objects,
+  tags 7001 7002 7011 7012 7021 7022 7031 7032). A write from the dashboard (the Climate page spinner and mode chips) or any rule
+  then reaches the gateway.
 
-  How setpoint control works
-  --------------------------
-  Touch panel or rule writes a float to NAME_Setpoint (temperature in °C,
-  e.g. 21.5).  This script locates the device via the gateway's readall
-  response and calls set_temperature(), which also automatically switches
-  the device to permanent hold.
+  All the logic is in the library (user.unisenza, Event_Set): echo guard, pending hold, storage records, offline handling.
 
-  How hold-type control works
-  ---------------------------
-  Write to NAME_HoldType with one of:
-    0  = follow schedule
-    2  = permanent hold (use NAME_Setpoint for the temperature)
-    7  = off (frost protection)
-    10 = eco mode
-  If HoldType ≠ 2 (permanent hold), only the mode is sent and the setpoint
-  on the device is left unchanged.
+  Needs the library 1.1.0 and aes.lua (LuaJIT FFI) on the controller. Deploy order: upload the libraries, update the resident
+  poll script, create this event script and add the keyword, THEN use the page (see cbus-dashboard-builder mockup/CLIMATE_V2_DEPLOY.md).
+
+  CHANGELOG:
+    v2.0.0 (2026-12-29): One script for every radiator (was one clone per radiator with a RADIATOR_NAME line). Echo guard and pending
+                         hold (library 1.1.0). Reads the device record from storage, not from a Lua global.
+    v1.0.0 (2026-09-07): Initial release (one script per radiator).
 --]]
 
--- ═════════════════════════════════════════════════════════════════════════════
--- CONFIGURATION — set this for each copy of the script
--- ═════════════════════════════════════════════════════════════════════════════
+local unisenza = require("user.unisenza")
 
--- Exact device name as it appears in the Unisenza app (and in the poll log).
--- Clone this script for each radiator, changing only this line.
-local RADIATOR_NAME = "Romy"   -- e.g. "Garage", "Finn"
+-- Map each radiator's _CurrentTemp tag to its device name exactly as the gateway reports it. The three tags after the base are
+-- _Setpoint (+1) and _HoldType (+2). Add a line when a radiator is added.
+local config = {
+  cbus_network = 0,
+  debug_param  = "Debug",
+  debug        = false,
+  radiators = {
+    [7000] = "Finn",
+    [7010] = "Garage",
+    [7020] = "Mstr Bed",
+    [7030] = "Romy",
+  },
+}
 
--- C-Bus network number holding the User Parameters
-local CBUS_NETWORK = 0
-
--- ═════════════════════════════════════════════════════════════════════════════
--- LOGGING HELPERS
--- ═════════════════════════════════════════════════════════════════════════════
-
-local function is_debug()
-  local ok, v = pcall(GetUserParam, CBUS_NETWORK, "Debug")
-  return ok and v == true
-end
-
-local function dbglog(msg, dbg)
-  if dbg then log("UNISENZA_SET [" .. RADIATOR_NAME .. "]: " .. tostring(msg)) end
-end
-
--- ═════════════════════════════════════════════════════════════════════════════
--- EVENT ENTRY POINT
--- ═════════════════════════════════════════════════════════════════════════════
-
-function E.Event()
-  local dbg      = is_debug()
-  local unisenza = require("user.unisenza")
-
-  -- ── read the current setpoint and hold type from params ───────────────────
-  local ok_sp, raw_sp = pcall(GetUserParam, CBUS_NETWORK,
-                               RADIATOR_NAME .. "_Setpoint")
-  local ok_ht, raw_ht = pcall(GetUserParam, CBUS_NETWORK,
-                               RADIATOR_NAME .. "_HoldType")
-
-  local setpt_raw = ok_sp and tonumber(raw_sp) or nil
-  local hold_type = ok_ht and tonumber(raw_ht) or nil
-
-  -- ── find the device — use cache populated by unisenza_poll.lua ────────────
-  -- unisenza_device_cache is a global written by the resident poll script on
-  -- every successful read.  Using it avoids a redundant read_all() HTTP call
-  -- on every write event.  Falls back to read_all() only if the cache is cold
-  -- (e.g. the first write fires before the first poll has completed).
-  local target = unisenza_device_cache and unisenza_device_cache[RADIATOR_NAME]
-
-  if not target then
-    dbglog("cache cold — falling back to read_all()", dbg)
-    local ok_read, devices = pcall(unisenza.read_all)
-    if not ok_read or not devices then
-      local err = tostring(ok_read and "nil response" or devices)
-      log("UNISENZA_SET [" .. RADIATOR_NAME .. "]: read_all failed — " .. err)
-      return
-    end
-    for _, dev in ipairs(devices) do
-      if dev.name == RADIATOR_NAME then target = dev; break end
-    end
-  end
-
-  if not target then
-    log("UNISENZA_SET [" .. RADIATOR_NAME
-        .. "]: device not found in gateway response or cache")
-    return
-  end
-
-  -- ── push the change ───────────────────────────────────────────────────────
-  -- If hold type is set to something other than permanent hold, send mode only.
-  -- Otherwise send temperature (which also sets permanent hold).
-  if hold_type ~= nil and hold_type ~= unisenza.HOLD_PERMANENT then
-    local mode_name = unisenza.HOLD_NAMES[hold_type] or tostring(hold_type)
-    dbglog("setting hold → " .. mode_name, dbg)
-    local ok = unisenza.set_hold(target, hold_type)
-    if not ok then
-      log("UNISENZA_SET [" .. RADIATOR_NAME .. "]: set_hold failed")
-      return
-    end
-    dbglog("hold set OK → " .. mode_name, dbg)
-
-  elseif setpt_raw ~= nil then
-    dbglog("setting temperature → " .. setpt_raw .. " °C", dbg)
-    local ok = unisenza.set_temperature(target, setpt_raw)
-    if not ok then
-      log("UNISENZA_SET [" .. RADIATOR_NAME .. "]: set_temperature failed")
-      return
-    end
-    dbglog("temperature set OK → " .. target.setpt .. " °C (hold)", dbg)
-    -- Write confirmed (rounded) value back
-    pcall(SetUserParam, CBUS_NETWORK,
-          RADIATOR_NAME .. "_Setpoint",
-          target.setpt)
-    pcall(SetUserParam, CBUS_NETWORK,
-          RADIATOR_NAME .. "_HoldType", unisenza.HOLD_PERMANENT)
-
-  else
-    dbglog("no actionable param value — nothing sent", dbg)
-  end
-end
+unisenza.Event_Set(config, event)
