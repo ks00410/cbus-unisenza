@@ -2,6 +2,11 @@
 
 Format based on Keep a Changelog, following Semantic Versioning. Not yet deployed: the controller still runs the older tenths library.
 
+
+## [1.2.0] - 2026-12-30
+### Changed
+- Change-only writes: a User Parameter is written only when its value changed (each write is a bus event). About 22 of 23 writes a minute were unchanged (measured 2026-12-30). A new check in `tests/test_event_set.lua` fails on 1.1.1.
+
 ## 1.1.1 (2026-12-29)
 - FIX: `unisenza.lua` used `require("cjson")`, which returns `true` on the controller, so every poll failed with "attempt to index upvalue 'json'". It now uses `require("json")`. Found on the first live deploy of 1.1.0 (a 4 minute outage; fixed by re-saving the resident script, which keeps the library it loaded).
 - Test mock updated to `json`.

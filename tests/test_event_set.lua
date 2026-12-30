@@ -83,5 +83,19 @@ gw_setpt, gw_hold = 20, 0; u.Resident_Poll({}); store.unisenza_pending_Romy = ni
 reset(); u.Event_Set(cfg, ev("Romy_Setpoint", 21)); check(gateway_writes[1] == "temp 21", "tag name form resolves")
 store.unisenza_pending_Romy = nil; gw_setpt = 20; u.Resident_Poll({})
 reset(); u.Event_Set(cfg, ev(4194304000 + 7031, 23)); check(gateway_writes[1] == "temp 23", "32-bit object id form resolves")
+-- change-only writes (1.2.0): two polls of an unchanged gateway write nothing the second time, except the clock and status
+store.unisenza_pending_Romy = nil; gw_setpt, gw_hold = 20, 0
+u.Resident_Poll({})
+writes = {}
+u.Resident_Poll({})
+local again = {}
+for _, w in ipairs(writes) do if not w:match("Updated") and not w:match("Status") and not w:match("LastOK") then again[#again + 1] = w end end
+check(#again == 0, "an unchanged gateway writes no radiator values the second time (" .. #again .. ": " .. table.concat(again, ", ") .. ")")
+gw_setpt = 21.5
+writes = {}
+u.Resident_Poll({})
+local changed = false
+for _, w in ipairs(writes) do if w:match("Setpoint=21.5") then changed = true end end
+check(changed, "a changed set point is written (" .. table.concat(writes, ", ") .. ")")
 print(fails == 0 and "ALL PASSED" or (fails .. " FAILED"))
 os.exit(fails == 0 and 0 or 1)

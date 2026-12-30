@@ -6,9 +6,10 @@
 
   The Unisenza Plus system is an OEM of the Salus iT600 platform.
 
-  @version 1.1.0 (2026-12-29)
+  @version 1.2.0 (2026-12-30)
 
   CHANGELOG:
+    v1.2.0 (2026-12-30): Change-only writes: a User Parameter is written only when its value changed (each write is a bus event). About 22 of 23 writes a minute were unchanged.
     v1.1.1 (2026-12-29): FIX: require("cjson") returns true on the controller; use require("json") (the controller's module).
     v1.1.0 (2026-12-29): WRITE PATH FOR THE DASHBOARD. Temperatures are real degrees C (floats, e.g. 20.5) in NAME_CurrentTemp and
                          NAME_Setpoint (this is the 08d49f7 behaviour, now documented as the deployed format: the controller's
@@ -329,9 +330,22 @@ end
 -- SHARED SAFE WRITE
 -- ═════════════════════════════════════════════════════════════════════════════
 
+-- Change-only write support (2026-12-30): a write that would not change the value is skipped. Every write is a bus event and can fire
+-- event scripts, and most polled values do not change between polls.
+local function sameValue(a, b)
+  if a == nil or b == nil then return false end
+  if a == true then a = 1 elseif a == false then a = 0 end
+  if b == true then b = 1 elseif b == false then b = 0 end
+  local na, nb = tonumber(a), tonumber(b)
+  if na and nb then return math.abs(na - nb) < 0.0005 end
+  return tostring(a) == tostring(b)
+end
+
 local function make_safe_set(net, dbg)
   return function(name, value)
     if value == nil then return end
+    local okr, cur = pcall(GetUserParam, net, name)
+    if okr and cur ~= nil and sameValue(cur, value) then return end
     local ok = pcall(SetUserParam, net, name, value)
     if not ok then
       local key = net .. ":" .. name
